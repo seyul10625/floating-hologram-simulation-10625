@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>네온 형광 홀로그램 시뮬레이션</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #020205; font-family: 'Pretendard', sans-serif; color: #e0e0e0; touch-action: none; }
+        canvas { display: block; }
+        .ui-overlay {
+            position: absolute; top: 20px; left: 20px; z-index: 10;
+            background: rgba(10, 10, 20, 0.85); padding: 20px; border-radius: 16px;
+            border: 1px solid rgba(0, 255, 255, 0.2); backdrop-filter: blur(12px);
+            max-width: 280px; box-shadow: 0 0 20px rgba(0, 255, 255, 0.1);
+        }
+        .config-panel {
+            position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%);
+            z-index: 10; background: rgba(20, 20, 30, 0.9); padding: 12px;
+            border-radius: 50px; border: 1px solid rgba(0, 255, 255, 0.3);
+            display: flex; gap: 8px; box-shadow: 0 0 30px rgba(0, 255, 255, 0.2);
+        }
+        .emoji-btn {
+            width: 44px; height: 44px; display: flex; align-items: center; justify-content: center;
+            background: transparent; border: 2px solid transparent; border-radius: 50%;
+            font-size: 24px; cursor: pointer; transition: all 0.3s ease;
+        }
+        .emoji-btn:hover { background: rgba(0, 255, 255, 0.1); transform: scale(1.1); }
+        .emoji-btn.active { border-color: #00f2ff; background: rgba(0, 242, 255, 0.2); box-shadow: 0 0 15px rgba(0, 242, 255, 0.5); }
+        input[type=range] { width: 100%; accent-color: #00f2ff; cursor: pointer; }
+    </style>
+</head>
+<body>
+
+<div class="ui-overlay">
+    <h1 class="text-lg font-bold mb-3 text-cyan-400 flex items-center gap-2">
+        <span id="header-icon">🪐</span> 네온 형광 시뮬레이션
+    </h1>
+    
+    <div class="space-y-4">
+        <section>
+            <h2 class="text-[11px] font-semibold text-cyan-500 mb-2 uppercase tracking-widest">Visual Settings</h2>
+            <div class="space-y-3">
+                <div>
+                    <div class="flex justify-between text-[11px] mb-1">
+                        <span class="text-gray-400">유리 반사도</span>
+                        <span id="opacity-val" class="text-cyan-400 font-bold">0.3</span>
+                    </div>
+                    <input type="range" id="pyramid-opacity" min="0.05" max="0.7" step="0.01" value="0.3">
+                </div>
+                <div class="flex flex-col gap-2 text-[12px]">
+                    <label class="flex items-center gap-2 cursor-pointer">
+                        <input type="checkbox" id="show-rays" checked class="w-4 h-4 accent-cyan-500">
+                        <span>형광 광선 표시</span>
+                    </label>
+                    <label class="flex items-center gap-2 cursor-pointer">
+                        <input type="checkbox" id="rotate-view" checked class="w-4 h-4 accent-cyan-500">
+                        <span>시점 자동 회전</span>
+                    </label>
+                </div>
+            </div>
+        </section>
+    </div>
+</div>
+
+<div class="config-panel">
+    <button class="emoji-btn" data-emoji="🪐">🪐</button>
+    <button class="emoji-btn" data-emoji="👻">👻</button>
+    <button class="emoji-btn" data-emoji="🌈">🌈</button>
+    <button class="emoji-btn" data-emoji="🚀">🚀</button>
+    <button class="emoji-btn" data-emoji="🍦">🍦</button>
+    <button class="emoji-btn" data-emoji="👾">👾</button>
+</div>
+
+<script>
+    let scene, camera, renderer, frustum, edges, rays = [], centerGroup, glowGroup;
+    let isInteracting = false, zoom = 20;
+    let targetRotationX = 0.4, targetRotationY = 0.5;
+    let currentRotationX = 0.4, currentRotationY = 0.5;
+    let sourceGroups = [];
+
+    const savedEmoji = localStorage.getItem('hologram_emoji') || "🪐";
+    const savedOpacity = parseFloat(localStorage.getItem('hologram_opacity')) || 0.3;
+    let currentEmoji = savedEmoji;
+
+    function createEmojiSprite(emoji, scale = 1, opacity = 1, isFlat = false, glow = false) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 512; canvas.height = 512;
+        const ctx = canvas.getContext('2d');
+        
+        if (glow) {
+            ctx.shadowColor = '#00f2ff';
+            ctx.shadowBlur = 40;
+        }
+        
+        ctx.font = '360px serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillStyle = 'white';
+        ctx.fillText(emoji, 256, 256);
+        
+        const texture = new THREE.CanvasTexture(canvas);
+        if (isFlat) {
+            return new THREE.Mesh(
+                new THREE.PlaneGeometry(3 * scale, 3 * scale), 
+                new THREE.MeshBasicMaterial({ map: texture, transparent: true, opacity: opacity, side: THREE.DoubleSide, depthWrite: false, blending: glow ? THREE.AdditiveBlending : THREE.NormalBlending })
+            );
+        } else {
+            const material = new THREE.SpriteMaterial({ map: texture, transparent: true, opacity: opacity, blending: THREE.AdditiveBlending, depthWrite: false });
+            const sprite = new THREE.Sprite(material);
+            sprite.scale.set(3.5 * scale, 3.5 * scale, 1);
+            return sprite;
+        }
+    }
+
+    function init() {
+        scene = new THREE.Scene();
+        camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 1000);
+        renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        renderer.setClearColor(0x020205, 1);
+        document.body.appendChild(renderer.domElement);
+
+        scene.add(new THREE.AmbientLight(0xffffff, 1.5));
+
+        const grid = new THREE.GridHelper(50, 50, 0x114444, 0x051111);
+        grid.position.y = -3.01;
+        scene.add(grid);
+
+        // 역사각뿔대
+        const bSize = 1.0, tSize = 6.0, h = 4.2;
+        const geo = new THREE.BufferGeometry();
+        const verts = new Float32Array([
+            -bSize,-3,-bSize, bSize,-3,-bSize, bSize,-3,bSize, -bSize,-3,bSize,
+            -tSize,h-3,-tSize, tSize,h-3,-tSize, tSize,h-3,tSize, -tSize,h-3,tSize
+        ]);
+        geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+        geo.setIndex([0,1,5, 0,5,4, 1,2,6, 1,6,5, 2,3,7, 2,7,6, 3,0,4, 3,4,7]);
+        geo.computeVertexNormals();
+
+        frustum = new THREE.Mesh(geo, new THREE.MeshPhongMaterial({ 
+            color: 0x00ffff, 
+            transparent: true, 
+            opacity: savedOpacity, 
+            side: THREE.DoubleSide, 
+            shininess: 100, 
+            depthWrite: false,
+            blending: THREE.AdditiveBlending 
+        }));
+        scene.add(frustum);
+
+        edges = new THREE.LineSegments(
+            new THREE.EdgesGeometry(geo), 
+            new THREE.LineBasicMaterial({ color: 0x00f2ff, transparent: true, opacity: 0.4 })
+        );
+        scene.add(edges);
+
+        updateHologram(currentEmoji);
+        
+        // UI 세팅
+        document.getElementById('pyramid-opacity').value = savedOpacity;
+        document.getElementById('opacity-val').innerText = savedOpacity;
+        document.querySelectorAll('.emoji-btn').forEach(btn => {
+            if(btn.dataset.emoji === currentEmoji) btn.classList.add('active');
+        });
+
+        animate();
+    }
+
+    function updateHologram(emoji) {
+        if(centerGroup) scene.remove(centerGroup);
+        sourceGroups.forEach(sg => scene.remove(sg));
+        rays.forEach(r => scene.remove(r));
+        sourceGroups = []; rays = [];
+
+        centerGroup = new THREE.Group();
+        // 메인 이모티콘 + 형광 레이어
+        const mainSprite = createEmojiSprite(emoji, 1.3, 0.9);
+        const glowLayer = createEmojiSprite(emoji, 1.5, 0.4, false, true);
+        centerGroup.add(mainSprite);
+        centerGroup.add(glowLayer);
+        centerGroup.position.set(0, 0.5, 0);
+        scene.add(centerGroup);
+
+        const dist = 2.0;
+        const positions = [
+            [dist,-2.98,0, -Math.PI/2,0,-Math.PI/2], 
+            [-dist,-2.98,0, -Math.PI/2,0,Math.PI/2], 
+            [0,-2.98,dist, -Math.PI/2,0,Math.PI], 
+            [0,-2.98,-dist, -Math.PI/2,0,0]
+        ];
+
+        positions.forEach(p => {
+            const sg = new THREE.Group();
+            const s = createEmojiSprite(emoji, 0.7, 0.8, true, true);
+            s.rotation.set(p[3], p[4], p[5]);
+            sg.add(s); sg.position.set(p[0], p[1], p[2]);
+            scene.add(sg); sourceGroups.push(sg);
+
+            // 네온 광선
+            const lineGeo = new THREE.BufferGeometry();
+            const lineMat = new THREE.LineBasicMaterial({ 
+                color: 0x00f2ff, 
+                transparent: true, 
+                opacity: 0.6,
+                blending: THREE.AdditiveBlending 
+            });
+            const line = new THREE.Line(lineGeo, lineMat);
+            scene.add(line); rays.push(line);
+        });
+        document.getElementById('header-icon').innerText = emoji;
+    }
+
+    function animate() {
+        requestAnimationFrame(animate);
+        const time = Date.now() * 0.002;
+
+        if (centerGroup) {
+            centerGroup.rotation.y += 0.015;
+            centerGroup.position.y = 0.5 + Math.sin(time * 0.8) * 0.25;
+            // 형광 레이어의 불투명도 조절로 깜빡임 효과
+            centerGroup.children[1].material.opacity = 0.3 + Math.sin(time * 2) * 0.1;
+        }
+
+        sourceGroups.forEach((sg, i) => {
+            sg.children[0].rotation.z = -centerGroup.rotation.y;
+            if (document.getElementById('show-rays').checked) {
+                // 빛의 경로를 약간 곡선이나 중심을 향하게 조절
+                const mid = new THREE.Vector3(sg.position.x * 2.2, centerGroup.position.y, sg.position.z * 2.2);
+                rays[i].geometry.setFromPoints([sg.position, mid, centerGroup.position]);
+                rays[i].visible = true;
+                rays[i].material.opacity = 0.4 + Math.sin(time * 4) * 0.2; // 광선 애니메이션
+            } else rays[i].visible = false;
+        });
+
+        if (document.getElementById('rotate-view').checked && !isInteracting) targetRotationY += 0.005;
+        
+        currentRotationX += (targetRotationX - currentRotationX) * 0.08;
+        currentRotationY += (targetRotationY - currentRotationY) * 0.08;
+        
+        camera.position.set(Math.sin(currentRotationY) * zoom, Math.sin(currentRotationX) * zoom, Math.cos(currentRotationY) * zoom);
+        camera.lookAt(0, 0, 0);
+        
+        renderer.render(scene, camera);
+    }
+
+    // 설정 저장 및 리스너
+    function saveSettings() {
+        localStorage.setItem('hologram_emoji', currentEmoji);
+        localStorage.setItem('hologram_opacity', document.getElementById('pyramid-opacity').value);
+    }
+
+    document.getElementById('pyramid-opacity').oninput = (e) => {
+        frustum.material.opacity = parseFloat(e.target.value);
+        document.getElementById('opacity-val').innerText = e.target.value;
+        saveSettings();
+    };
+
+    document.querySelectorAll('.emoji-btn').forEach(btn => {
+        btn.onclick = () => {
+            document.querySelectorAll('.emoji-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            currentEmoji = btn.dataset.emoji;
+            updateHologram(currentEmoji);
+            saveSettings();
+        };
+    });
+
+    window.onmousedown = () => isInteracting = true;
+    window.onmouseup = () => isInteracting = false;
+    window.onmousemove = (e) => {
+        if (isInteracting) {
+            targetRotationY -= e.movementX * 0.005;
+            targetRotationX = Math.max(0.1, Math.min(1.2, targetRotationX + e.movementY * 0.005));
+        }
+    };
+    window.onwheel = (e) => zoom = Math.max(10, Math.min(45, zoom + e.deltaY * 0.02));
+    window.onload = init;
+    window.onresize = () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    };
+</script>
+</body>
+</html>
